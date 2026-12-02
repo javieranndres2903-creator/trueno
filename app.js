@@ -1,4 +1,4 @@
-const CLIENT_ID = 'PEGA_AQUI_TU_CLIENT_ID';
+const CLIENT_ID = '20b2b3e2565a4993a500d062a85ef466';
 const REDIRECT_URI = location.origin + location.pathname.replace(/index\.html$/, '');
 const SCOPES = 'user-modify-playback-state user-read-playback-state playlist-read-private user-library-read';
 const $ = id => document.getElementById(id);
