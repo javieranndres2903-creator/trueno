@@ -169,7 +169,20 @@ async function control(name) {
   say(label);
 }
 
-function whatsapp(contact, message) { const contacts = Object.fromEntries((store.contacts || '').split('\n').map(line => line.split('=')).filter(pair => pair[1]).map(([key, value]) => [normalize(key), value.replace(/\D/g, '')])); const number = contacts[normalize(contact)]; if (!number) return say(`No tengo el número de ${contact}. Agrégalo en Contactos de WhatsApp`); say(`Abriendo WhatsApp para ${contact}. Toca enviar`); setTimeout(() => { location.href = `https://wa.me/${number}?text=${encodeURIComponent(message)}`; }, 1200); }
+function whatsapp(contact, message) {
+  const contacts = Object.fromEntries((store.contacts || '').split('\n').map(line => line.split('=')).filter(pair => pair[1]).map(([key, value]) => [normalize(key), value.replace(/\D/g, '')]));
+  const number = contacts[normalize(contact)];
+  if (!number) return say(`No tengo el número de ${contact}. Agrégalo en Contactos de WhatsApp`);
+  say(`Abriendo WhatsApp normal para ${contact}. Toca enviar`);
+  setTimeout(() => {
+    const text = encodeURIComponent(message);
+    if (/Android/i.test(navigator.userAgent)) {
+      location.href = `intent://send?phone=${number}&text=${text}#Intent;scheme=whatsapp;package=com.whatsapp;end`;
+    } else {
+      location.href = `https://wa.me/${number}?text=${text}`;
+    }
+  }, 1200);
+}
 async function execute(command) {
   await pausing;
   command = String(command || '').trim();
