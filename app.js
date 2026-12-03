@@ -64,16 +64,10 @@ async function playArtist(name, shuffle = true) {
   const query = normalize(name);
   const artist = artists.find(item => normalize(item.name) === query) || artists.find(item => normalize(item.name).includes(query));
   if (!artist) return false;
-  const albums = (await spotify(`/artists/${artist.id}/albums?include_groups=album,single&limit=50&market=from_token`)).items || [];
-  const uniqueAlbums = albums.filter((album, index, list) => index === list.findIndex(item => item.name === album.name));
-  const album = uniqueAlbums[Math.floor(Math.random() * uniqueAlbums.length)];
-  if (album) {
-    await startPlayback({context_uri: album.uri}, shuffle, `${album.name} de ${artist.name}`);
-    return true;
-  }
   const tracks = (await spotify(`/artists/${artist.id}/top-tracks?market=US`)).tracks || [];
   if (!tracks.length) return false;
-  await startPlayback({uris: tracks.map(track => track.uri)}, shuffle, `canciones de ${artist.name}`);
+  const track = tracks[Math.floor(Math.random() * tracks.length)];
+  await startPlayback({uris: [track.uri]}, false, `${track.name} de ${artist.name}`);
   return true;
 }
 async function playSong(name) {
