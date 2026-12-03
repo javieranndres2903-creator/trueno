@@ -51,7 +51,7 @@ async function findMedia(name, kind) {
   if (kind === 'playlist') return matchItem(results.playlists.items, name) || results.playlists.items.find(Boolean);
   return results.albums.items[0] || results.playlists.items.find(Boolean);
 }
-async function activeDevice() { const devices = (await spotify('/me/player/devices')).devices; const device = devices.find(item => item.is_active) || devices.find(item => item.type === 'Smartphone') || devices[0]; if (device && !device.is_active) await spotify('/me/player', {method: 'PUT',body: JSON.stringify({device_ids: [device.id]})}); return device; }
+async function activeDevice() { const devices = (await spotify('/me/player/devices')).devices || []; const device = devices.find(item => item.is_active) || devices.find(item => item.type === 'Smartphone') || devices[0]; if (device && !device.is_active) { await spotify('/me/player', {method: 'PUT',body: JSON.stringify({device_ids: [device.id], play: true})}); await new Promise(resolve => setTimeout(resolve, 700)); } return device; }
 async function startPlayback(body, shuffle = true, label) { const random = shuffle !== false; const device = await activeDevice(); if (!device) { const uri = body.context_uri || body.uris?.[0]; if (!uri) return say('No encontré una reproducción para abrir'); say(`Abriendo ${label} directamente en Spotify`); setTimeout(() => { location.href = uri; }, 400); return; } await spotify(`/me/player/shuffle?state=${random}&device_id=${device.id}`, {method: 'PUT'}); await spotify(`/me/player/play?device_id=${device.id}`, {method: 'PUT',body: JSON.stringify(body)}); say(`Reproduciendo ${label}${random ? ' en aleatorio' : ''}`); }
 let pendingTrackChoices = [];
 async function playArtist(name, shuffle = true) {
