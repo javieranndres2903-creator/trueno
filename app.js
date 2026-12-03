@@ -28,10 +28,17 @@ async function saveToken(body) {
 }
 async function accessToken() { if (Date.now() < Number(store.exp)) return store.access; if (!store.refresh) throw new Error('Primero toca “Conectar Spotify”'); await saveToken({grant_type: 'refresh_token', refresh_token: store.refresh}); return store.access; }
 async function spotify(path, options = {}) {
-  const response = await fetch(`https://api.spotify.com/v1${path}`, {...options,headers: {Authorization: `Bearer ${await accessToken()}`,'Content-Type': 'application/json',...options.headers}});
-  if (response.status === 202 || response.status === 204) return {};
-  if (response.status === 403 && path.includes('/me/player')) throw new Error('Spotify no permite controlar este dispositivo. Abre Spotify, inicia una canción y vuelve a intentarlo');
-  const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(`${response.status} ${data.error?.message || 'Spotify rechazó la orden'}`); return data;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(`https://api.spotify.com/v1${path}`, {...options, signal: controller.signal, headers: {Authorization: `Bearer ${await accessToken()}`,'Content-Type': 'application/json',...options.headers}});
+    if (response.status === 202 || response.status === 204) return {};
+    if (response.status === 403 && path.includes('/me/player')) throw new Error('Spotify no permite controlar este dispositivo. Abre Spotify, inicia una canción y vuelve a intentarlo');
+    const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(`${response.status} ${data.error?.message || 'Spotify rechazó la orden'}`); return data;
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('Spotify tardó demasiado en responder. Intenta la orden otra vez');
+    throw error;
+  } finally { clearTimeout(timeout); }
 }
 
 (async function finishLogin() {
@@ -181,6 +188,11 @@ async function execute(command) {
     const shuffle = !/\b(?:en orden|normal|sin aleatorio)\b/.test(text);
     let name = match[2].replace(/\s+(?:en\s+|de\s+forma\s+|de\s+manera\s+)?(?:aleatori\w*|shuffle|random|al\s+azar|orden)$/, '').trim();
     let kind = {album: 'album', disco: 'album', playlist: 'playlist', lista: 'playlist', cancion: 'cancion', artista: 'artista', cantante: 'artista', 'musica de': 'artista'}[match[1]] || 'mine';
+    const trailingKind = name.match(/^(.+?)\s+(album|disco|playlist|lista|cancion|artista|cantante)$/);
+    if (kind === 'mine' && trailingKind) {
+      name = trailingKind[1].trim();
+      kind = {album: 'album', disco: 'album', playlist: 'playlist', lista: 'playlist', cancion: 'cancion', artista: 'artista', cantante: 'artista'}[trailingKind[2]];
+    }
     const mine = name.match(/^(.+?)\s+de\s+mi\s+(?:playlist|lista|biblioteca)$/); if (mine) { name = mine[1]; kind = 'playlist'; }
     if (!name) return say('Dime qué quieres escuchar');
     if (store.mode === 'offline') {
@@ -192,7 +204,10 @@ async function execute(command) {
   finally { await resumeIfPaused(); }
 }
 let queue = Promise.resolve();
-function run(command) { queue = queue.then(() => execute(command)).catch(() => {}); return queue; }
+function run(command) {
+  queue = queue.catch(() => {}).then(() => execute(command));
+  return queue.catch(() => {});
+}
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
