@@ -100,7 +100,7 @@ function resetRecognition(current = null) {
   document.body.classList.remove('on');
 }
 
-function listen(language = 'es-MX') {
+function listen(language = 'es-MX', attempt = 0) {
   if (recognitionState !== 'idle') return;
   const id = ++recognitionId;
   const current = new SpeechRecognition();
@@ -109,6 +109,7 @@ function listen(language = 'es-MX') {
   recognition = current;
   recognitionState = 'starting';
   current.lang = language;
+  current.continuous = false;
   current.interimResults = true;
   current.maxAlternatives = 1;
   current.onstart = () => {
@@ -122,9 +123,17 @@ function listen(language = 'es-MX') {
     if (recognition !== current || id !== recognitionId) return;
     transcript = Array.from(event.results).map(result => result[0].transcript).join(' ').trim();
     $('heard').textContent = `“${transcript}”`;
+    if (event.results[event.results.length - 1].isFinal) {
+      setTimeout(() => {
+        if (recognition !== current || recognitionState !== 'listening') return;
+        recognitionState = 'stopping';
+        try { current.stop(); } catch { resetRecognition(current); }
+      }, 250);
+    }
   };
   current.onerror = event => {
     if (recognition !== current || id !== recognitionId) return;
+    if (event.error === 'aborted') return;
     failed = true;
     if (event.error === 'language-not-supported' && language !== 'es-ES') {
       resetRecognition(current);
@@ -136,10 +145,14 @@ function listen(language = 'es-MX') {
   current.onend = () => {
     if (recognition !== current || id !== recognitionId) return;
     resetRecognition(current);
-    if (transcript && !failed) run(transcript);
+    if (transcript && !failed) setTimeout(() => run(transcript), 0);
   };
   try { current.start(); }
-  catch (error) { resetRecognition(current); say(`No pude iniciar el micrófono: ${error.message}`, false); }
+  catch (error) {
+    resetRecognition(current);
+    if (attempt < 2 && /invalid|already|start/i.test(`${error.name} ${error.message}`)) return setTimeout(() => listen(language, attempt + 1), 600);
+    say(`No pude iniciar el micrófono: ${error.message}`, false);
+  }
 }
 
 $('mic').onclick = () => {
@@ -150,7 +163,7 @@ $('mic').onclick = () => {
       try { active.abort(); } catch {}
       resetRecognition(active);
       speechSynthesis?.cancel();
-      return setTimeout(() => listen(), 120);
+      return setTimeout(() => listen(), 700);
     }
     recognitionState = 'stopping';
     try { active.stop(); } catch { try { active.abort(); } catch {} resetRecognition(active); }
@@ -158,7 +171,7 @@ $('mic').onclick = () => {
     return;
   }
   speechSynthesis?.cancel();
-  setTimeout(() => listen(), 120);
+  setTimeout(() => listen(), 250);
 };
  $('login').onclick = spotifyLogin; $('contacts').value = store.contacts || '';
 $('mode').value = store.mode || 'wifi'; $('mode').onchange = event => { store.mode = event.target.value; say(event.target.value === 'offline' ? 'Modo sin Wi‑Fi activado' : 'Modo con Wi‑Fi activado', false); };
