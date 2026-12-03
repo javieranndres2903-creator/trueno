@@ -45,12 +45,14 @@ async function spotify(path, options = {}) {
 const distance = (a, b) => { const row = Array.from({length: b.length + 1}, (_, i) => i); for (let i = 1; i <= a.length; i++) { let previous = row[0]; row[0] = i; for (let j = 1; j <= b.length; j++) { const current = row[j]; row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1)); previous = current; } } return row[b.length]; };
 const matchItem = (items, name) => { const query = normalize(name); const words = query.split(' ').filter(word => word.length > 2); const maxDistance = query.length > 6 ? 2 : query.length > 3 ? 1 : 0; return items.find(item => item && normalize(item.name) === query) || items.find(item => item && normalize(item.name).includes(query)) || items.find(item => item && words.length > 1 && words.every(word => normalize(item.name).includes(word))) || items.find(item => item && distance(normalize(item.name), query) <= maxDistance); };
 async function findMedia(name, kind) {
-  if (kind !== 'album') { const playlist = matchItem((await spotify('/me/playlists?limit=50')).items, name); if (playlist) return playlist; }
+  if (kind !== 'album') { const playlist = matchItem((await spotify('/me/playlists?limit=50')).items || [], name); if (playlist) return playlist; }
   if (kind === 'mine') return null;
-  if (kind !== 'playlist') { const album = matchItem((await spotify('/me/albums?limit=50')).items.map(item => item.album), name); if (album) return album; }
+  if (kind !== 'playlist') { const album = matchItem(((await spotify('/me/albums?limit=50')).items || []).map(item => item?.album).filter(Boolean), name); if (album) return album; }
   const results = await spotify(`/search?limit=10&type=album,playlist&q=${encodeURIComponent(name)}`);
-  if (kind === 'playlist') return matchItem(results.playlists.items, name) || results.playlists.items.find(Boolean);
-  return results.albums.items[0] || results.playlists.items.find(Boolean);
+  const playlists = results.playlists?.items?.filter(Boolean) || [];
+  const albums = results.albums?.items?.filter(Boolean) || [];
+  if (kind === 'playlist') return matchItem(playlists, name) || playlists[0];
+  return albums[0] || playlists[0];
 }
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 async function activeDevice() {
@@ -121,7 +123,12 @@ async function findSong(name) {
 async function play(name, kind, shuffle) {
   if (kind === 'album') { const album = await findMedia(name, 'album'); if (!album) return say(`No encontré ${name}`); return startPlayback({context_uri: album.uri}, shuffle, album.name); }
   if (kind === 'playlist') { const own = await ownPlaylists(); const playlist = exact(own, name) || matchItem(own, name) || await findMedia(name, 'playlist'); if (!playlist) return say(`No encontré la playlist ${name}`); return playPlaylist(playlist, shuffle); }
-  if (kind === 'artista') { const artist = (await searchArtists(name))[0]; if (artist && await playArtistTrack(artist)) return; return say(`No encontré al artista ${name}`); }
+  if (kind === 'artista') {
+    const artists = await searchArtists(name);
+    const artist = exact(artists, name) || artists.find(item => normalize(item.name).includes(normalize(name))) || artists[0];
+    if (artist && await playArtistTrack(artist)) return;
+    return say(`No encontré al artista ${name}`);
+  }
   if (kind === 'cancion') { const song = await findSong(name); const track = song.exactTrack || song.first; if (!track) return say(`No encontré la canción ${name}`); return playTrack(track); }
   // Nombre suelto: tu playlist, un artista o una canción. Se consulta todo a la vez y se decide en orden.
   const [own, artists, song] = await Promise.all([ownPlaylists(), searchArtists(name), findSong(name)]);
