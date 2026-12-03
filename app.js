@@ -296,7 +296,20 @@ const toggleListening = () => {
   setTimeout(() => listen(), 250);
 };
 $('mic').onclick = toggleListening;
-$('command-mic').onclick = toggleListening;
+$('command-mic').onclick = () => {
+  const input = $('command');
+  input.focus({preventScroll: true});
+  input.setSelectionRange(input.value.length, input.value.length);
+  say('Teclado abierto. Toca el micrófono del teclado para dictar', false);
+};
+document.getElementById('command-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = $('command');
+  const command = input.value.trim();
+  if (!command) return input.focus();
+  input.value = '';
+  run(command);
+});
  $('login').onclick = spotifyLogin; $('contacts').value = store.contacts || '';
 $('voice').value = store.voice || 'off'; $('voice').onchange = event => { store.voice = event.target.value; say(event.target.value === 'on' ? 'Voz de Trueno activada' : 'Voz de Trueno desactivada', false); };
 $('mode').value = store.mode || 'wifi'; $('mode').onchange = event => { store.mode = event.target.value; say(event.target.value === 'offline' ? 'Modo sin Wi‑Fi activado' : 'Modo con Wi‑Fi activado', false); };
