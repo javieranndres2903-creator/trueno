@@ -7,7 +7,7 @@ const normalize = value => String(value).toLowerCase().normalize('NFD').replace(
 
 function say(message, speak = true) {
   $('status').textContent = message;
-  if (speak && 'speechSynthesis' in window) {
+  if (speak && store.voice === 'on' && 'speechSynthesis' in window) {
     const voice = new SpeechSynthesisUtterance(message);
     voice.lang = 'es-MX'; speechSynthesis.cancel(); speechSynthesis.speak(voice);
   }
@@ -28,7 +28,6 @@ async function saveToken(body) {
 }
 async function accessToken() { if (Date.now() < Number(store.exp)) return store.access; if (!store.refresh) throw new Error('Primero toca “Conectar Spotify”'); await saveToken({grant_type: 'refresh_token', refresh_token: store.refresh}); return store.access; }
 async function spotify(path, options = {}) {
-  if (path.startsWith('/me/player/shuffle?state=false')) return {};
   const response = await fetch(`https://api.spotify.com/v1${path}`, {...options,headers: {Authorization: `Bearer ${await accessToken()}`,'Content-Type': 'application/json',...options.headers}});
   if (response.status === 202 || response.status === 204) return {};
   if (response.status === 403 && path.includes('/me/player')) throw new Error('Spotify no permite controlar este dispositivo. Abre Spotify, inicia una canción y vuelve a intentarlo');
@@ -67,14 +66,17 @@ async function activeDevice() {
   const devices = (await spotify('/me/player/devices')).devices || [];
   return devices.find(item => item.is_active && !item.is_restricted) || devices.find(item => !item.is_restricted);
 }
-async function startPlayback(body, shuffle = true, label) { const random = shuffle !== false; const device = await activeDevice(); if (!device) { const uri = body.context_uri || body.uris?.[0]; if (!uri) return say('No encontré una reproducción para abrir'); say(`Abriendo ${label} directamente en Spotify`); setTimeout(() => { location.href = uri; }, 400); return; } await spotify(`/me/player/shuffle?state=${random}&device_id=${device.id}`, {method: 'PUT'}); await spotify(`/me/player/play?device_id=${device.id}`, {method: 'PUT',body: JSON.stringify(body)}); say(`Reproduciendo ${label}${random ? ' en aleatorio' : ''}`); }
-// Reintenta la orden porque Spotify puede tardar en activar el dispositivo transferido.
+let paused = false, pausing = Promise.resolve();
+async function pauseForListening() {
+  if (store.mode === 'offline' || !(store.refresh || store.access)) return;
+  try { const state = await spotify('/me/player'); if (state.is_playing) { await spotify('/me/player/pause', {method: 'PUT'}); paused = true; } } catch {}
+}
+async function resumeIfPaused() { await pausing; if (!paused) return; paused = false; try { await spotify('/me/player/play', {method: 'PUT'}); } catch {} }
 async function startPlayback(body, shuffle = true, label) {
-  const random = shuffle !== false;
   const device = await activeDevice();
   if (!device) {
     const uri = body.context_uri || body.uris?.[0];
-    if (!uri) return say('No encontrÃ© una reproducciÃ³n para abrir');
+    if (!uri) return say('No encontré una reproducción para abrir');
     say(`Abriendo ${label} directamente en Spotify`);
     setTimeout(() => { location.href = uri; }, 400);
     return;
@@ -82,73 +84,54 @@ async function startPlayback(body, shuffle = true, label) {
   let lastError;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await spotify(`/me/player/shuffle?state=${random}&device_id=${device.id}`, {method: 'PUT'});
-      await spotify(`/me/player/play?device_id=${device.id}`, {method: 'PUT',body: JSON.stringify(body)});
-      say(`Reproduciendo ${label}${random ? ' en aleatorio' : ''}`);
+      if (body.context_uri) { try { await spotify(`/me/player/shuffle?state=${shuffle !== false}&device_id=${device.id}`, {method: 'PUT'}); } catch {} }
+      await spotify(`/me/player/play?device_id=${device.id}`, {method: 'PUT', body: JSON.stringify(body)});
+      paused = false;
+      say(`Reproduciendo ${label}${body.context_uri && shuffle !== false ? ' en aleatorio' : ''}`);
       return;
-    } catch (error) {
-      lastError = error;
-      await wait(1000);
-    }
+    } catch (error) { lastError = error; await wait(1000); }
   }
   throw lastError;
 }
-let pendingTrackChoices = [];
-async function findOwnedPlaylist(name) {
-  const playlists = (await spotify('/me/playlists?limit=50')).items || [];
-  const query = normalize(name);
-  return playlists.find(item => normalize(item.name) === query);
+const exact = (items, name) => items.find(item => item && normalize(item.name) === normalize(name));
+const near = (items, name) => { const query = normalize(name), max = query.length > 6 ? 2 : query.length > 3 ? 1 : 0; return items.find(item => item && distance(normalize(item.name), query) <= max); };
+let playlistCache = {time: 0, items: []};
+async function ownPlaylists() {
+  if (Date.now() - playlistCache.time > 120000) playlistCache = {time: Date.now(), items: ((await spotify('/me/playlists?limit=50')).items || []).filter(Boolean)};
+  return playlistCache.items;
 }
-async function playArtist(name, shuffle = true) {
-  const artists = (await spotify(`/search?limit=10&type=artist&q=${encodeURIComponent(name)}`)).artists.items || [];
-  const query = normalize(name);
-  const artist = artists.find(item => normalize(item.name) === query) || artists.find(item => normalize(item.name).includes(query));
-  if (!artist) return false;
-  const trackQuery = encodeURIComponent(`artist:"${artist.name}"`);
-  const searchTracks = (await spotify(`/search?limit=10&type=track&q=${trackQuery}`)).tracks.items || [];
-  const tracks = searchTracks.filter(track => track.artists.some(item => item.id === artist.id || normalize(item.name) === normalize(artist.name)));
-  const candidates = tracks.length ? tracks : searchTracks;
-  if (!candidates.length) return false;
-  const track = candidates[Math.floor(Math.random() * candidates.length)];
-  await startPlayback({uris: [track.uri]}, false, `${track.name} de ${artist.name}`);
+const playPlaylist = (playlist, shuffle) => startPlayback({context_uri: playlist.uri}, shuffle, playlist.name);
+const playTrack = track => startPlayback({uris: [track.uri]}, false, `${track.name} de ${track.artists[0]?.name || 'ese artista'}`);
+const searchArtists = async name => (await spotify(`/search?limit=5&type=artist&q=${encodeURIComponent(name)}`)).artists?.items?.filter(Boolean) || [];
+const searchTracks = async query => (await spotify(`/search?limit=10&type=track&q=${encodeURIComponent(query)}`)).tracks?.items?.filter(Boolean) || [];
+async function playArtistTrack(artist) {
+  const found = await searchTracks(`artist:"${artist.name}"`);
+  const own = found.filter(track => track.artists.some(item => item.id === artist.id));
+  const pool = own.length ? own : found;
+  if (!pool.length) return false;
+  await playTrack(pool[Math.floor(Math.random() * pool.length)]);
   return true;
 }
-async function playSong(name) {
-  const items = (await spotify(`/search?limit=10&type=track&q=${encodeURIComponent(name)}`)).tracks.items || [];
-  if (!items.length) return null;
-  const query = normalize(name);
-  const exact = items.filter(item => normalize(item.name) === query);
-  const candidates = exact.length ? exact : items;
-  if (exact.length > 1) {
-    pendingTrackChoices = exact;
-    const artists = exact.slice(0, 5).map(item => item.artists[0]?.name).filter(Boolean).join(', ');
-    say(`Hay varias canciones llamadas ${name}. Dime el artista: ${artists}`, false);
-    return true;
-  }
-  const item = candidates.slice().sort((a, b) => (b.popularity || 0) - (a.popularity || 0))[0];
-  await startPlayback({uris: [item.uri]}, false, `${item.name} de ${item.artists[0]?.name || 'ese artista'}`);
-  return true;
+async function findSong(name) {
+  const by = name.match(/^(.+?)\s+(?:de|del|por|by)\s+(.+)$/);
+  if (by) { const hits = await searchTracks(`track:${by[1]} artist:${by[2]}`); const track = exact(hits, by[1]); if (track) return {exactTrack: track, first: track}; }
+  const hits = await searchTracks(name);
+  return {exactTrack: exact(hits, name), first: hits[0]};
 }
 async function play(name, kind, shuffle) {
-  if (kind === 'playlist' || kind === 'lista') {
-    const playlist = await findMedia(name, 'playlist');
-    if (!playlist) return say(`No encontrÃ© ${name}`);
-    return startPlayback({context_uri: playlist.uri}, true, playlist.name);
-  }
-  if (kind === 'mine') {
-    const ownedPlaylist = await findOwnedPlaylist(name);
-    if (ownedPlaylist) return startPlayback({context_uri: ownedPlaylist.uri}, true, ownedPlaylist.name);
-    if (await playArtist(name, true)) return;
-  }
-  if (kind === 'mine' && await playArtist(name, shuffle)) return;
-  if (kind === 'cancion' || kind === 'mine') {
-    const songFound = await playSong(name);
-    if (songFound) return;
-    if (kind === 'cancion') return say(`No encontré la canción ${name}`);
-  }
-  const item = await findMedia(name, kind);
-  if (!item) return say(`No encontré ${name}`);
-  await startPlayback({context_uri: item.uri}, shuffle, item.name);
+  if (kind === 'album') { const album = await findMedia(name, 'album'); if (!album) return say(`No encontré ${name}`); return startPlayback({context_uri: album.uri}, shuffle, album.name); }
+  if (kind === 'playlist') { const own = await ownPlaylists(); const playlist = exact(own, name) || matchItem(own, name) || await findMedia(name, 'playlist'); if (!playlist) return say(`No encontré la playlist ${name}`); return playPlaylist(playlist, shuffle); }
+  if (kind === 'artista') { const artist = (await searchArtists(name))[0]; if (artist && await playArtistTrack(artist)) return; return say(`No encontré al artista ${name}`); }
+  if (kind === 'cancion') { const song = await findSong(name); const track = song.exactTrack || song.first; if (!track) return say(`No encontré la canción ${name}`); return playTrack(track); }
+  // Nombre suelto: tu playlist, un artista o una canción. Se consulta todo a la vez y se decide en orden.
+  const [own, artists, song] = await Promise.all([ownPlaylists(), searchArtists(name), findSong(name)]);
+  const playlist = exact(own, name); if (playlist) return playPlaylist(playlist, shuffle);
+  const artist = exact(artists, name); if (artist && await playArtistTrack(artist)) return;
+  if (song.exactTrack) return playTrack(song.exactTrack);
+  const similar = near(own, name); if (similar) return playPlaylist(similar, shuffle);
+  const similarArtist = near(artists, name); if (similarArtist && await playArtistTrack(similarArtist)) return;
+  if (song.first) return playTrack(song.first);
+  say(`No encontré ${name}`);
 }
 function offlinePlay(name, shuffle = true) {
   const playlists = JSON.parse(store.playlists || '{}');
@@ -163,44 +146,46 @@ function offlinePlay(name, shuffle = true) {
 }
 async function liked(shuffle) { const profile = await spotify('/me'); try { await startPlayback({context_uri: `spotify:user:${profile.id}:collection`}, shuffle, 'tus me gusta'); } catch { const tracks = (await spotify('/me/tracks?limit=50')).items.map(item => item.track.uri); await startPlayback({uris: tracks}, shuffle, 'tus me gusta'); } }
 const controls = {pausa: ['/me/player/pause', 'PUT', 'Pausado'], sigue: ['/me/player/play', 'PUT', 'Continuando'], siguiente: ['/me/player/next', 'POST', 'Siguiente'], anterior: ['/me/player/previous', 'POST', 'Anterior']};
-async function control(name) { if (store.mode === 'offline') return say('Usa los controles del carro o de Spotify en modo sin Wi‑Fi'); const [path, method, label] = controls[name]; await spotify(path, {method}); say(label); }
+async function control(name) {
+  if (store.mode === 'offline') return say('Usa los controles del carro o de Spotify en modo sin Wi‑Fi');
+  const [path, method, label] = controls[name]; await pausing;
+  await spotify(path, {method});
+  if (name === 'pausa') paused = false;
+  else if (paused) { paused = false; try { await spotify('/me/player/play', {method: 'PUT'}); } catch {} }
+  say(label);
+}
 
 function whatsapp(contact, message) { const contacts = Object.fromEntries((store.contacts || '').split('\n').map(line => line.split('=')).filter(pair => pair[1]).map(([key, value]) => [normalize(key), value.replace(/\D/g, '')])); const number = contacts[normalize(contact)]; if (!number) return say(`No tengo el número de ${contact}. Agrégalo en Contactos de WhatsApp`); say(`Abriendo WhatsApp para ${contact}. Toca enviar`); setTimeout(() => { location.href = `https://wa.me/${number}?text=${encodeURIComponent(message)}`; }, 1200); }
-async function run(command) {
+async function execute(command) {
+  await pausing;
   command = String(command || '').trim();
   if (!command) return say('Escribe o dicta una orden', false);
   $('heard').textContent = `“${command}”`; const clean = command.replace(/^\s*(oye\s+|hey\s+)?trueno[\s,]*/i, ''); const text = normalize(clean);
   try {
-    if (pendingTrackChoices.length) {
-      const artistQuery = text.replace(/^(?:el artista es|es|de|por|artista)\s+/i, '').trim();
-      const matches = pendingTrackChoices.filter(item => item.artists.some(artist => normalize(artist.name).includes(artistQuery) || artistQuery.includes(normalize(artist.name))));
-      if (matches.length === 1) {
-        const item = matches[0];
-        pendingTrackChoices = [];
-        return startPlayback({uris: [item.uri]}, false, `${item.name} de ${item.artists[0]?.name || artistQuery}`);
-      }
-      if (matches.length > 1) return say('Encontré más de una canción de ese artista. Dime también el álbum', false);
-      return say(`No encontré ese artista. Opciones: ${pendingTrackChoices.slice(0, 5).map(item => item.artists[0]?.name).filter(Boolean).join(', ')}`, false);
-    }
-    let match = clean.match(/^(?:escríb(?:e|ele)|mánd(?:ale)?|envíale|mensaje)\s+(?:un\s+)?(?:whatsapp\s+|mensaje\s+)?a\s+(\S+?)[\s,:]+(?:(?:diciendo|dile|decirle)\s+)?(?:que\s+)?(.+)$/i);
+    let match = clean.match(/^(?:escr[ií]b(?:e|ele)|m[aá]nda(?:le)?|env[ií]a(?:le)?|mensaje)\s+(?:un\s+)?(?:whatsapp\s+|mensaje\s+)?a\s+(\S+?)[\s,:]+(?:(?:diciendo|dile|decirle)\s+)?(?:que\s+)?(.+)$/i);
     if (match) return whatsapp(match[1], match[2]);
     if (/^(pausa|pausar|para|detente)\b/.test(text)) return control('pausa');
     if (/^(continua|sigue|reanuda|play$)/.test(text)) return control('sigue');
-    if (/siguiente|proxima/.test(text)) return control('siguiente');
-    if (/anterior/.test(text)) return control('anterior');
-    if (/me gusta|likes|favorit/.test(text)) return liked(!/en orden/.test(text));
-    match = text.match(/^(?:reproduce|reproducir|pon|ponme|toca|play)\s+(?:el |la |mi |un |una )?(album|disco|playlist|lista|cancion)?\s*(?:llamado |llamada )?(.+)$/);
-    if (!match) match = [null, 'mine', text];
-    const shuffle = !/\b(?:en orden|normal|sin aleatorio)\b/.test(text); const name = match[2].replace(/\b(de mi (playlist|lista|biblioteca)|(en |de forma |de manera )?(aleatori\w*|shuffle|random|al azar|orden))\b/g, '').replace(/^playlist\s+de\s+/i, '').replace(/^de\s+/i, '').replace(/\s+/g, ' ').trim();
+    if (/^(siguiente|proxima|next|salta)\b/.test(text)) return control('siguiente');
+    if (/^(anterior|atras|previa)\b/.test(text)) return control('anterior');
+    if (/\b(?:mis me gusta|mis likes|mis favoritas|canciones que me gustan)\b/.test(text)) return liked(!/en orden/.test(text));
+    match = text.match(/^(?:reproduce|reproducir|reproduzca|pon|ponme|ponla|toca|play|busca|escuchar|quiero escuchar)\s+(?:el |la |mi |un |una |lo |los )?(?:(album|disco|playlist|lista|cancion|artista|cantante|musica de)\s+(?:llamado\s+|llamada\s+|de\s+)?)?(.+)$/);
+    if (!match) match = [null, undefined, text];
+    const shuffle = !/\b(?:en orden|normal|sin aleatorio)\b/.test(text);
+    let name = match[2].replace(/\s+(?:en\s+|de\s+forma\s+|de\s+manera\s+)?(?:aleatori\w*|shuffle|random|al\s+azar|orden)$/, '').trim();
+    let kind = {album: 'album', disco: 'album', playlist: 'playlist', lista: 'playlist', cancion: 'cancion', artista: 'artista', cantante: 'artista', 'musica de': 'artista'}[match[1]] || 'mine';
+    const mine = name.match(/^(.+?)\s+de\s+mi\s+(?:playlist|lista|biblioteca)$/); if (mine) { name = mine[1]; kind = 'playlist'; }
     if (!name) return say('Dime qué quieres escuchar');
-    const kind = {mine: 'mine',album: 'album',disco: 'album',playlist: 'playlist',lista: 'playlist',cancion: 'cancion'}[match[1]];
     if (store.mode === 'offline') {
       if (kind === 'cancion') return say('El modo sin Wi‑Fi solo reproduce playlists guardadas. Cambia a modo con Wi‑Fi para buscar canciones en Spotify', false);
       return offlinePlay(name, shuffle);
     }
     await play(name, kind, shuffle);
   } catch (error) { say(`Error: ${error.message}`, false); }
+  finally { await resumeIfPaused(); }
 }
+let queue = Promise.resolve();
+function run(command) { queue = queue.then(() => execute(command)).catch(() => {}); return queue; }
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
@@ -229,6 +214,7 @@ function listen(language = 'es-MX', attempt = 0) {
   current.onstart = () => {
     if (recognition !== current || id !== recognitionId) return;
     recognitionState = 'listening';
+    pausing = pauseForListening();
     document.body.classList.add('on');
     $('status').textContent = 'Te escucho…';
     $('heard').textContent = '';
@@ -259,7 +245,7 @@ function listen(language = 'es-MX', attempt = 0) {
   current.onend = () => {
     if (recognition !== current || id !== recognitionId) return;
     resetRecognition(current);
-    if (transcript && !failed) setTimeout(() => run(transcript), 0);
+    if (transcript && !failed) setTimeout(() => run(transcript), 0); else resumeIfPaused();
   };
   try { current.start(); }
   catch (error) {
@@ -296,6 +282,7 @@ document.getElementById('command-form').addEventListener('submit', event => {
   run(command);
 });
  $('login').onclick = spotifyLogin; $('contacts').value = store.contacts || '';
+$('voice').value = store.voice || 'off'; $('voice').onchange = event => { store.voice = event.target.value; say(event.target.value === 'on' ? 'Voz de Trueno activada' : 'Voz de Trueno desactivada', false); };
 $('mode').value = store.mode || 'wifi'; $('mode').onchange = event => { store.mode = event.target.value; say(event.target.value === 'offline' ? 'Modo sin Wi‑Fi activado' : 'Modo con Wi‑Fi activado', false); };
 $('playlists').value = Object.entries(JSON.parse(store.playlists || '{}')).map(([name, url]) => `${name}=${url}`).join('\n');
 $('save-playlists').onclick = () => { const playlists = Object.fromEntries($('playlists').value.split('\n').map(line => line.split('=').map(part => part.trim())).filter(pair => pair.length >= 2 && pair[0] && pair[1])); store.playlists = JSON.stringify(playlists); say('Playlists offline guardadas', false); };
