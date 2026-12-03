@@ -296,12 +296,6 @@ const toggleListening = () => {
   setTimeout(() => listen(), 250);
 };
 $('mic').onclick = toggleListening;
-$('command-mic').onclick = () => {
-  const input = $('command');
-  input.focus({preventScroll: true});
-  input.setSelectionRange(input.value.length, input.value.length);
-  say('Teclado abierto. Toca el micrófono del teclado para dictar', false);
-};
 document.getElementById('command-form').addEventListener('submit', event => {
   event.preventDefault();
   const input = $('command');
