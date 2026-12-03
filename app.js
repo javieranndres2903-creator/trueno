@@ -42,7 +42,7 @@ async function spotify(path, options = {}) {
 })();
 
 const distance = (a, b) => { const row = Array.from({length: b.length + 1}, (_, i) => i); for (let i = 1; i <= a.length; i++) { let previous = row[0]; row[0] = i; for (let j = 1; j <= b.length; j++) { const current = row[j]; row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1)); previous = current; } } return row[b.length]; };
-const matchItem = (items, name) => { const query = normalize(name); const maxDistance = query.length > 6 ? 2 : query.length > 3 ? 1 : 0; return items.find(item => item && normalize(item.name) === query) || items.find(item => item && normalize(item.name).includes(query)) || items.find(item => item && distance(normalize(item.name), query) <= maxDistance); };
+const matchItem = (items, name) => { const query = normalize(name); const words = query.split(' ').filter(word => word.length > 2); const maxDistance = query.length > 6 ? 2 : query.length > 3 ? 1 : 0; return items.find(item => item && normalize(item.name) === query) || items.find(item => item && normalize(item.name).includes(query)) || items.find(item => item && words.length > 1 && words.every(word => normalize(item.name).includes(word))) || items.find(item => item && distance(normalize(item.name), query) <= maxDistance); };
 async function findMedia(name, kind) {
   if (kind !== 'album') { const playlist = matchItem((await spotify('/me/playlists?limit=50')).items, name); if (playlist) return playlist; }
   if (kind === 'mine') return null;
@@ -50,8 +50,8 @@ async function findMedia(name, kind) {
   const results = await spotify(`/search?limit=5&type=album,playlist&q=${encodeURIComponent(name)}`);
   return kind === 'playlist' ? results.playlists.items.find(Boolean) : (results.albums.items[0] || results.playlists.items.find(Boolean));
 }
-async function activeDevice() { const devices = (await spotify('/me/player/devices')).devices; const device = devices.find(item => item.is_active) || devices.find(item => item.type === 'Smartphone') || devices[0]; if (!device) say('Abre Spotify y reproduce una canción antes de intentarlo'); else if (!device.is_active) await spotify('/me/player', {method: 'PUT',body: JSON.stringify({device_ids: [device.id]})}); return device; }
-async function startPlayback(body, shuffle, label) { const device = await activeDevice(); if (!device) return; await spotify(`/me/player/shuffle?state=${shuffle}&device_id=${device.id}`, {method: 'PUT'}); await spotify(`/me/player/play?device_id=${device.id}`, {method: 'PUT',body: JSON.stringify(body)}); say(`Reproduciendo ${label}${shuffle ? ' en aleatorio' : ''}`); }
+async function activeDevice() { const devices = (await spotify('/me/player/devices')).devices; const device = devices.find(item => item.is_active) || devices.find(item => item.type === 'Smartphone') || devices[0]; if (device && !device.is_active) await spotify('/me/player', {method: 'PUT',body: JSON.stringify({device_ids: [device.id]})}); return device; }
+async function startPlayback(body, shuffle, label) { const device = await activeDevice(); if (!device) { const uri = body.context_uri || body.uris?.[0]; if (!uri) return say('No encontré una reproducción para abrir'); say(`Abriendo ${label} directamente en Spotify`); setTimeout(() => { location.href = uri; }, 400); return; } await spotify(`/me/player/shuffle?state=${shuffle}&device_id=${device.id}`, {method: 'PUT'}); await spotify(`/me/player/play?device_id=${device.id}`, {method: 'PUT',body: JSON.stringify(body)}); say(`Reproduciendo ${label}${shuffle ? ' en aleatorio' : ''}`); }
 async function play(name, kind, shuffle) { const item = kind === 'cancion' ? (await spotify(`/search?limit=1&type=track&q=${encodeURIComponent(name)}`)).tracks.items[0] : await findMedia(name, kind); if (!item) return say(`No encontré ${name}`); await startPlayback(kind === 'cancion' ? {uris: [item.uri]} : {context_uri: item.uri}, shuffle, item.name); }
 function offlinePlay(name) {
   const playlists = JSON.parse(store.playlists || '{}');
@@ -88,15 +88,67 @@ async function run(command) {
   } catch (error) { say(`Error: ${error.message}`, false); }
 }
 
-const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition; let recognition;
-function listen(language = 'es-MX') { const current = recognition = new SpeechRecognition(); current.lang = language; current.interimResults = true; current.maxAlternatives = 1; let transcript = ''; let failed = false; current.onstart = () => { document.body.classList.add('on'); $('status').textContent = 'Te escucho…'; $('heard').textContent = ''; }; current.onresult = event => { transcript = Array.from(event.results).map(result => result[0].transcript).join(' ').trim(); $('heard').textContent = `“${transcript}”`; }; current.onerror = event => { failed = true; if (event.error === 'language-not-supported' && language !== 'es-ES') return setTimeout(() => listen('es-ES'), 80); const messages = {'not-allowed': 'Permite el micrófono para Trueno','service-not-allowed': 'Activa Dictado en Ajustes y abre Trueno desde Safari','no-speech': 'No te escuché. Toca el rayo y habla','audio-capture': 'No encuentro el micrófono','network': 'Sin internet para reconocer tu voz'}; say(messages[event.error] || `Micrófono: ${event.error}`, false); }; current.onend = () => { document.body.classList.remove('on'); recognition = null; if (transcript && !failed) run(transcript); }; try { current.start(); } catch (error) { recognition = null; say(`No pude iniciar el micrófono: ${error.message}`, false); } }
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let recognitionState = 'idle';
+let recognitionId = 0;
+
+function resetRecognition(current = null) {
+  if (current && recognition !== current) return;
+  recognition = null;
+  recognitionState = 'idle';
+  document.body.classList.remove('on');
+}
+
+function listen(language = 'es-MX') {
+  if (recognitionState !== 'idle') return;
+  const id = ++recognitionId;
+  const current = new SpeechRecognition();
+  let transcript = '';
+  let failed = false;
+  recognition = current;
+  recognitionState = 'starting';
+  current.lang = language;
+  current.interimResults = true;
+  current.maxAlternatives = 1;
+  current.onstart = () => {
+    if (recognition !== current || id !== recognitionId) return;
+    recognitionState = 'listening';
+    document.body.classList.add('on');
+    $('status').textContent = 'Te escucho…';
+    $('heard').textContent = '';
+  };
+  current.onresult = event => {
+    if (recognition !== current || id !== recognitionId) return;
+    transcript = Array.from(event.results).map(result => result[0].transcript).join(' ').trim();
+    $('heard').textContent = `“${transcript}”`;
+  };
+  current.onerror = event => {
+    if (recognition !== current || id !== recognitionId) return;
+    failed = true;
+    if (event.error === 'language-not-supported' && language !== 'es-ES') {
+      resetRecognition(current);
+      return setTimeout(() => listen('es-ES'), 80);
+    }
+    const messages = {'not-allowed': 'Permite el micrófono para Trueno','service-not-allowed': 'Activa Dictado en Ajustes y abre Trueno desde Safari','no-speech': 'No te escuché. Toca el rayo y habla','audio-capture': 'No encuentro el micrófono','network': 'Sin internet para reconocer tu voz'};
+    say(messages[event.error] || `Micrófono: ${event.error}`, false);
+  };
+  current.onend = () => {
+    if (recognition !== current || id !== recognitionId) return;
+    resetRecognition(current);
+    if (transcript && !failed) run(transcript);
+  };
+  try { current.start(); }
+  catch (error) { resetRecognition(current); say(`No pude iniciar el micrófono: ${error.message}`, false); }
+}
 
 $('mic').onclick = () => {
   if (!SpeechRecognition) return say('Este navegador no reconoce voz. Abre Trueno en Safari', false);
-  if (recognition) {
+  if (recognitionState !== 'idle' && recognition) {
     const active = recognition;
-    try { active.stop(); } catch { active.abort?.(); }
-    setTimeout(() => { if (recognition === active) { recognition = null; document.body.classList.remove('on'); } }, 500);
+    recognitionState = 'stopping';
+    try { active.stop(); } catch { try { active.abort(); } catch {} resetRecognition(active); }
+    setTimeout(() => resetRecognition(active), 700);
     return;
   }
   speechSynthesis?.cancel(); listen();
