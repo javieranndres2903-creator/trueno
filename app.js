@@ -67,7 +67,7 @@ async function playArtist(name, shuffle = true) {
   const artist = artists.find(item => normalize(item.name) === query) || artists.find(item => normalize(item.name).includes(query));
   if (!artist) return false;
   const trackQuery = encodeURIComponent(`artist:"${artist.name}"`);
-  const searchTracks = (await spotify(`/search?limit=50&type=track&q=${trackQuery}`)).tracks.items || [];
+  const searchTracks = (await spotify(`/search?limit=10&type=track&q=${trackQuery}`)).tracks.items || [];
   const tracks = searchTracks.filter(track => track.artists.some(item => item.id === artist.id || normalize(item.name) === normalize(artist.name)));
   const candidates = tracks.length ? tracks : searchTracks;
   if (!candidates.length) return false;
