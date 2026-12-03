@@ -146,12 +146,19 @@ $('mic').onclick = () => {
   if (!SpeechRecognition) return say('Este navegador no reconoce voz. Abre Trueno en Safari', false);
   if (recognitionState !== 'idle' && recognition) {
     const active = recognition;
+    if (recognitionState === 'stopping') {
+      try { active.abort(); } catch {}
+      resetRecognition(active);
+      speechSynthesis?.cancel();
+      return setTimeout(() => listen(), 120);
+    }
     recognitionState = 'stopping';
     try { active.stop(); } catch { try { active.abort(); } catch {} resetRecognition(active); }
-    setTimeout(() => resetRecognition(active), 700);
+    setTimeout(() => resetRecognition(active), 900);
     return;
   }
-  speechSynthesis?.cancel(); listen();
+  speechSynthesis?.cancel();
+  setTimeout(() => listen(), 120);
 };
  $('login').onclick = spotifyLogin; $('contacts').value = store.contacts || '';
 $('mode').value = store.mode || 'wifi'; $('mode').onchange = event => { store.mode = event.target.value; say(event.target.value === 'offline' ? 'Modo sin Wi‑Fi activado' : 'Modo con Wi‑Fi activado', false); };
