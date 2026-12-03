@@ -66,9 +66,12 @@ async function playArtist(name, shuffle = true) {
   const query = normalize(name);
   const artist = artists.find(item => normalize(item.name) === query) || artists.find(item => normalize(item.name).includes(query));
   if (!artist) return false;
-  const tracks = (await spotify(`/artists/${artist.id}/top-tracks?market=US`)).tracks || [];
-  if (!tracks.length) return false;
-  const track = tracks[Math.floor(Math.random() * tracks.length)];
+  const trackQuery = encodeURIComponent(`artist:"${artist.name}"`);
+  const searchTracks = (await spotify(`/search?limit=50&type=track&q=${trackQuery}`)).tracks.items || [];
+  const tracks = searchTracks.filter(track => track.artists.some(item => item.id === artist.id || normalize(item.name) === normalize(artist.name)));
+  const candidates = tracks.length ? tracks : searchTracks;
+  if (!candidates.length) return false;
+  const track = candidates[Math.floor(Math.random() * candidates.length)];
   await startPlayback({uris: [track.uri]}, false, `${track.name} de ${artist.name}`);
   return true;
 }
