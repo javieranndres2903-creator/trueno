@@ -54,6 +54,11 @@ async function findMedia(name, kind) {
 async function activeDevice() { const devices = (await spotify('/me/player/devices')).devices || []; const device = devices.find(item => item.is_active) || devices.find(item => item.type === 'Smartphone') || devices[0]; if (device && !device.is_active) { await spotify('/me/player', {method: 'PUT',body: JSON.stringify({device_ids: [device.id], play: true})}); await new Promise(resolve => setTimeout(resolve, 700)); } return device; }
 async function startPlayback(body, shuffle = true, label) { const random = shuffle !== false; const device = await activeDevice(); if (!device) { const uri = body.context_uri || body.uris?.[0]; if (!uri) return say('No encontré una reproducción para abrir'); say(`Abriendo ${label} directamente en Spotify`); setTimeout(() => { location.href = uri; }, 400); return; } await spotify(`/me/player/shuffle?state=${random}&device_id=${device.id}`, {method: 'PUT'}); await spotify(`/me/player/play?device_id=${device.id}`, {method: 'PUT',body: JSON.stringify(body)}); say(`Reproduciendo ${label}${random ? ' en aleatorio' : ''}`); }
 let pendingTrackChoices = [];
+async function findOwnedPlaylist(name) {
+  const playlists = (await spotify('/me/playlists?limit=50')).items || [];
+  const query = normalize(name);
+  return playlists.find(item => normalize(item.name) === query);
+}
 async function playArtist(name, shuffle = true) {
   const artists = (await spotify(`/search?limit=10&type=artist&q=${encodeURIComponent(name)}`)).artists.items || [];
   const query = normalize(name);
@@ -61,7 +66,7 @@ async function playArtist(name, shuffle = true) {
   if (!artist) return false;
   const albums = (await spotify(`/artists/${artist.id}/albums?include_groups=album,single&limit=50&market=from_token`)).items || [];
   const uniqueAlbums = albums.filter((album, index, list) => index === list.findIndex(item => item.name === album.name));
-  const album = uniqueAlbums.sort((a, b) => String(b.release_date || '').localeCompare(String(a.release_date || '')))[0];
+  const album = uniqueAlbums[Math.floor(Math.random() * uniqueAlbums.length)];
   if (album) {
     await startPlayback({context_uri: album.uri}, shuffle, `${album.name} de ${artist.name}`);
     return true;
@@ -88,6 +93,16 @@ async function playSong(name) {
   return true;
 }
 async function play(name, kind, shuffle) {
+  if (kind === 'playlist' || kind === 'lista') {
+    const playlist = await findMedia(name, 'playlist');
+    if (!playlist) return say(`No encontrÃ© ${name}`);
+    return startPlayback({context_uri: playlist.uri}, true, playlist.name);
+  }
+  if (kind === 'mine') {
+    const ownedPlaylist = await findOwnedPlaylist(name);
+    if (ownedPlaylist) return startPlayback({context_uri: ownedPlaylist.uri}, true, ownedPlaylist.name);
+    if (await playArtist(name, true)) return;
+  }
   if (kind === 'mine' && await playArtist(name, shuffle)) return;
   if (kind === 'cancion' || kind === 'mine') {
     const songFound = await playSong(name);
