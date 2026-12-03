@@ -23,11 +23,10 @@
       <div class="core"><i class="orbit orbit-one"></i><i class="orbit orbit-two"></i><button id="mic" type="button" aria-label="Hablar con Trueno"></button></div>
       <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <p id="status" role="status">Toca el rayo y habla</p><p id="heard" aria-live="polite"></p>
-      <form id="command-form" autocomplete="off">
-        <label class="sr-only" for="command">Escribe o dicta una orden</label>
-        <input id="command" name="command" type="text" inputmode="text" enterkeyhint="send" autocapitalize="sentences" autocomplete="off" spellcheck="true" placeholder="Escribe o dicta tu orden…">
-        <button type="submit">Ejecutar orden</button>
-      </form>
+      <button id="command-mic" class="command-mic" type="button" aria-label="Dar otra orden por voz">
+        <span aria-hidden="true">🎙️</span>
+      </button>
+      <p id="command-help">Toca el micrófono para dar una orden</p>
     </section>
     <details>
       <summary>Conexión y contactos</summary>
