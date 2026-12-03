@@ -34,7 +34,8 @@ async function spotify(path, options = {}) {
 }
 
 (async function finishLogin() {
-  const code = new URLSearchParams(location.search).get('code'); if (!code) return;
+  const code = new URLSearchParams(location.search).get('code');
+  if (!code) { if (store.refresh || (store.access && Date.now() < Number(store.exp))) say('Spotify conectado', false); return; }
   try { await saveToken({grant_type: 'authorization_code',code,redirect_uri: REDIRECT_URI,code_verifier: store.verifier}); say('Spotify conectado', false); }
   catch (error) { say(`Error de login: ${error.message}`, false); }
   history.replaceState({}, '', REDIRECT_URI);
@@ -54,8 +55,8 @@ async function startPlayback(body, shuffle, label) { const device = await active
 async function play(name, kind, shuffle) { const item = kind === 'cancion' ? (await spotify(`/search?limit=1&type=track&q=${encodeURIComponent(name)}`)).tracks.items[0] : await findMedia(name, kind); if (!item) return say(`No encontré ${name}`); await startPlayback(kind === 'cancion' ? {uris: [item.uri]} : {context_uri: item.uri}, shuffle, item.name); }
 function offlinePlay(name) {
   const playlists = JSON.parse(store.playlists || '{}');
-  const query = normalize(name);
-  const key = Object.keys(playlists).find(item => normalize(item) === query) || Object.keys(playlists).find(item => normalize(item).includes(query) || query.includes(normalize(item)));
+  const queries = [name, name.replace(/^(?:de|del)\s+/i, ''), name.replace(/^playlist\s+de\s+/i, '')].map(normalize).filter(Boolean);
+  const key = Object.keys(playlists).find(item => queries.includes(normalize(item))) || Object.keys(playlists).find(item => queries.some(query => normalize(item).includes(query) || query.includes(normalize(item))));
   if (!key) return say(`No tengo guardada la playlist ${name}. Agrégala en Conexión y contactos`);
   const value = playlists[key].trim();
   const id = value.match(/playlist[/:]([a-zA-Z0-9]+)(?:[?]|$)/)?.[1];
@@ -80,7 +81,7 @@ async function run(command) {
     if (/me gusta|likes|favorit/.test(text)) return liked(!/en orden/.test(text));
     match = text.match(/^(?:reproduce|reproducir|pon|ponme|toca|play)\s+(?:el |la |mi |un |una )?(album|disco|playlist|lista|cancion)?\s*(?:llamado |llamada )?(.+)$/);
     if (!match) match = [null, 'mine', text];
-    const shuffle = !/en orden/.test(text); const name = match[2].replace(/\b(de mi (playlist|lista|biblioteca)|(en |de forma |de manera )?(aleatori\w*|shuffle|random|al azar|orden))\b/g, '').replace(/\s+/g, ' ').trim();
+    const shuffle = !/en orden/.test(text); const name = match[2].replace(/\b(de mi (playlist|lista|biblioteca)|(en |de forma |de manera )?(aleatori\w*|shuffle|random|al azar|orden))\b/g, '').replace(/^playlist\s+de\s+/i, '').replace(/^de\s+/i, '').replace(/\s+/g, ' ').trim();
     if (!name) return say('Dime qué quieres escuchar');
     if (store.mode === 'offline') return offlinePlay(name);
     await play(name, {mine: 'mine',album: 'album',disco: 'album',playlist: 'playlist',lista: 'playlist',cancion: 'cancion'}[match[1]], shuffle);
@@ -90,8 +91,17 @@ async function run(command) {
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition; let recognition;
 function listen(language = 'es-MX') { const current = recognition = new SpeechRecognition(); current.lang = language; current.interimResults = true; current.maxAlternatives = 1; let transcript = ''; let failed = false; current.onstart = () => { document.body.classList.add('on'); $('status').textContent = 'Te escucho…'; $('heard').textContent = ''; }; current.onresult = event => { transcript = Array.from(event.results).map(result => result[0].transcript).join(' ').trim(); $('heard').textContent = `“${transcript}”`; }; current.onerror = event => { failed = true; if (event.error === 'language-not-supported' && language !== 'es-ES') return setTimeout(() => listen('es-ES'), 80); const messages = {'not-allowed': 'Permite el micrófono para Trueno','service-not-allowed': 'Activa Dictado en Ajustes y abre Trueno desde Safari','no-speech': 'No te escuché. Toca el rayo y habla','audio-capture': 'No encuentro el micrófono','network': 'Sin internet para reconocer tu voz'}; say(messages[event.error] || `Micrófono: ${event.error}`, false); }; current.onend = () => { document.body.classList.remove('on'); recognition = null; if (transcript && !failed) run(transcript); }; try { current.start(); } catch (error) { recognition = null; say(`No pude iniciar el micrófono: ${error.message}`, false); } }
 
-$('mic').onclick = () => { if (!SpeechRecognition) return say('Este navegador no reconoce voz. Abre Trueno en Safari', false); if (recognition) return recognition.stop(); speechSynthesis?.cancel(); listen(); };
-$('login').onclick = spotifyLogin; $('opensp').onclick = () => { location.href = 'spotify://'; }; $('contacts').value = store.contacts || '';
+$('mic').onclick = () => {
+  if (!SpeechRecognition) return say('Este navegador no reconoce voz. Abre Trueno en Safari', false);
+  if (recognition) {
+    const active = recognition;
+    try { active.stop(); } catch { active.abort?.(); }
+    setTimeout(() => { if (recognition === active) { recognition = null; document.body.classList.remove('on'); } }, 500);
+    return;
+  }
+  speechSynthesis?.cancel(); listen();
+};
+ $('login').onclick = spotifyLogin; $('contacts').value = store.contacts || '';
 $('mode').value = store.mode || 'wifi'; $('mode').onchange = event => { store.mode = event.target.value; say(event.target.value === 'offline' ? 'Modo sin Wi‑Fi activado' : 'Modo con Wi‑Fi activado', false); };
 $('playlists').value = Object.entries(JSON.parse(store.playlists || '{}')).map(([name, url]) => `${name}=${url}`).join('\n');
 $('save-playlists').onclick = () => { const playlists = Object.fromEntries($('playlists').value.split('\n').map(line => line.split('=').map(part => part.trim())).filter(pair => pair.length >= 2 && pair[0] && pair[1])); store.playlists = JSON.stringify(playlists); say('Playlists offline guardadas', false); };
